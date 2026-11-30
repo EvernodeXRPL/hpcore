@@ -1,0 +1,25 @@
+# Ubuntu 24.04 + HotPocket
+
+FROM ubuntu:noble
+
+COPY libblake3.so /usr/local/lib/
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y \
+        sqlite3 \
+        fuse3 \
+        openssl \
+        ca-certificates \
+        curl \
+    && curl -fsSL -o /tmp/Packages.gz http://security.ubuntu.com/ubuntu/dists/focal-security/main/binary-amd64/Packages.gz \
+    && PKG=$(gzip -dc /tmp/Packages.gz | awk '/^Filename: pool\/main\/o\/openssl\/libssl1\.1_.*_amd64\.deb$/ {if (!f) {print $2; f=1}}') \
+    && test -n "$PKG" \
+    && curl -fsSL -o /tmp/libssl1.1.deb "http://security.ubuntu.com/ubuntu/$PKG" \
+    && dpkg -i /tmp/libssl1.1.deb \
+    && rm -f /tmp/Packages.gz /tmp/libssl1.1.deb \
+    && ldconfig \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/bin/hotpocket
+
+COPY hpcore hpfs hpws evernode-license.pdf /usr/local/bin/hotpocket/
+
+ENTRYPOINT ["/usr/local/bin/hotpocket/hpcore"]
