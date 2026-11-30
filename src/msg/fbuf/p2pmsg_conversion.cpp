@@ -159,6 +159,8 @@ namespace msg::fbuf::p2pmsg
         p.patch_hash = flatbuf_bytes_to_sv(msg.patch_hash());
         p.last_primary_shard_id = flatbuf_seqhash_to_seqhash(msg.last_primary_shard_id());
         p.last_raw_shard_id = flatbuf_seqhash_to_seqhash(msg.last_raw_shard_id());
+        if (msg.lcl_id())
+            p.lcl_id = flatbuf_seqhash_to_seqhash(msg.lcl_id());
 
         if (msg.users())
             p.users = flatbuf_bytearrayvector_to_stringlist(msg.users());
@@ -433,7 +435,8 @@ namespace msg::fbuf::p2pmsg
             hash_to_flatbuf_bytes(builder, p.state_hash),
             hash_to_flatbuf_bytes(builder, p.patch_hash),
             seqhash_to_flatbuf_seqhash(builder, p.last_primary_shard_id),
-            seqhash_to_flatbuf_seqhash(builder, p.last_raw_shard_id));
+            seqhash_to_flatbuf_seqhash(builder, p.last_raw_shard_id),
+            seqhash_to_flatbuf_seqhash(builder, p.lcl_id));
 
         create_p2p_msg(builder, P2PMsgContent_ProposalMsg, msg.Union());
     }
