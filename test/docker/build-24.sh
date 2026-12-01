@@ -1,10 +1,11 @@
 #!/bin/bash
-# Builds the Ubuntu 24.04 HotPocket docker images.
+# Builds the Ubuntu 24.04 HotPocket docker images (base, Node.js 20 LTS, and Node.js 24 LTS).
 set -euo pipefail
 
 hpcoredir=$(realpath ../..)
 img="${IMG:-evernode/hotpocket}"
-nodever="${NODE_VERSION:-v20.4.0}"
+node20ver="${NODE20_VERSION:-v20.20.2}"
+node24ver="${NODE24_VERSION:-v24.23.0}"
 basefile="Dockerfile.ubt.24.04"
 njsfile="Dockerfile.ubt.24.04-njs"
 
@@ -21,13 +22,23 @@ imgversion=$(echo "${hpversion% }")
 
 # Ubuntu 24.04 base image
 docker build -t "$img:$imgversion-ubt.24.04" -t "$img:latest-ubt.24.04" -f "./$basefile" "$tmp/"
-rm -rf "$tmp"/*
 
-# NodeJs image
-# Download and place the nodejs binary in the build context.
-curl -fsSL -o "$tmp/nodejs.tar.xz" "https://nodejs.org/dist/${nodever}/node-${nodever}-linux-x64.tar.xz"
-tar -xvJf "$tmp/nodejs.tar.xz" --strip-components=2 -C "$tmp/" "node-${nodever}-linux-x64/bin/node"
-rm -f "$tmp/nodejs.tar.xz"
-cp "./$njsfile" "$tmp/"
-sed -i "s|evernode/hotpocket:%ver%|${img}:${imgversion}|g" "$tmp/$njsfile"
-docker build -t "$img:$imgversion-ubt.24.04-njs.20" -t "$img:latest-ubt.24.04-njs.20" -f "$tmp/$njsfile" "$tmp"
+# Helper to build a Node.js image variant on top of the Ubuntu 24.04 base image.
+build_njs_image() {
+    local major="$1"
+    local nver="$2"
+    rm -rf "$tmp"/*
+    curl -fsSL -o "$tmp/nodejs.tar.xz" "https://nodejs.org/dist/${nver}/node-${nver}-linux-x64.tar.xz"
+    tar -xvJf "$tmp/nodejs.tar.xz" --strip-components=2 -C "$tmp/" "node-${nver}-linux-x64/bin/node"
+    rm -f "$tmp/nodejs.tar.xz"
+    cp "./$njsfile" "$tmp/"
+    sed -i "s|evernode/hotpocket:%ver%|${img}:${imgversion}|g" "$tmp/$njsfile"
+    docker build \
+        -t "$img:$imgversion-ubt.24.04-njs.${major}" \
+        -t "$img:latest-ubt.24.04-njs.${major}" \
+        -f "$tmp/$njsfile" "$tmp"
+}
+
+# Node.js 20 LTS & Node.js 24 LTS images
+build_njs_image 20 "$node20ver"
+build_njs_image 24 "$node24ver"
