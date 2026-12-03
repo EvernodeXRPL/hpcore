@@ -220,7 +220,11 @@ namespace consensus
             else
             {
                 ctx.unreliable_votes_attempts = 0;
-                ctx.non_consensus_rounds = 0;
+                // Only reset non_consensus_rounds here if a live majority quorum exists elsewhere (DESYNC).
+                // Stage 1/2/3 SYNCED alone has not closed a ledger; resetting at Stage 1 would cause a 0<->1
+                // oscillation whenever Stage 1 passes on last_primary_shard_id but Stage 2/3 fails.
+                if (new_vote_status == status::VOTE_STATUS::DESYNC)
+                    ctx.non_consensus_rounds = 0;
 
                 if (new_vote_status == status::VOTE_STATUS::SYNCED)
                 {
@@ -351,6 +355,9 @@ namespace consensus
         // Persist the new ledger with the consensus results.
         if (ledger::update_ledger(cons_prop, consensed_users, ctx.sync_ongoing) == -1)
             return -1;
+
+        // A ledger actually closed via consensus; reset consecutive non-consensus round counter.
+        ctx.non_consensus_rounds = 0;
 
         util::sequence_hash lcl_id = ledger::ctx.get_lcl_id();
 

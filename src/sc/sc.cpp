@@ -967,40 +967,173 @@ namespace sc
      * @param env_argc Optional environment argument count.
      * @param env_argv Optional environment arguments.
      */
+    static void write_all_fd(const int fd, const char *buf, const ssize_t len)
+    {
+        ssize_t written = 0;
+        while (written < len)
+        {
+            const ssize_t n = write(fd, buf + written, static_cast<size_t>(len - written));
+            if (n > 0)
+                written += n;
+            else if (n == -1 && errno == EINTR)
+                continue;
+            else
+                break;
+        }
+    }
+
     int execv_and_redirect_logs(const int execv_argc, const char *execv_argv[], std::string_view stdout_file, std::string_view stderr_file, const char *env_argv[])
     {
-        std::string cmd = "(";
+        if (execv_argc <= 0 || execv_argv == NULL || execv_argv[0] == NULL)
+            return -1;
 
+        const std::string resolved_bin = util::realpath(execv_argv[0]);
+        const char *bin_path = resolved_bin.empty() ? execv_argv[0] : resolved_bin.c_str();
+
+        std::vector<char *> argv_vec;
+        argv_vec.reserve(static_cast<size_t>(execv_argc) + 1);
         for (int i = 0; i < execv_argc; i++)
+            argv_vec.push_back(const_cast<char *>(execv_argv[i]));
+        argv_vec.push_back(nullptr);
+
+        int out_pipe[2] = {-1, -1};
+        int err_pipe[2] = {-1, -1};
+        if (pipe2(out_pipe, O_CLOEXEC) == -1)
+            return -1;
+        if (pipe2(err_pipe, O_CLOEXEC) == -1)
         {
-            if (i == 0)
-            {
-                const std::string realpath = util::realpath(execv_argv[i]);
-                if (!realpath.empty())
-                    cmd.append(realpath).append(" ");
-                else
-                {
-                    // If real path fails, we get the current dir as exec bin path.
-                    std::array<char, PATH_MAX> buffer;
-                    if (!getcwd(buffer.data(), buffer.size()))
-                    {
-                        std::cerr << errno << ": Error in executable path." << std::endl;
-                        return -1;
-                    }
-                    cmd.append(buffer.data()).append("/").append(execv_argv[i]).append(" ");
-                }
-            }
-            else
-                cmd.append(execv_argv[i]).append(" ");
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            return -1;
         }
 
-        cmd.append("| tee -a ").append(stdout_file).append(") 3>&1 1>&2 2>&3 | tee -a ").append(stderr_file);
-        // Command tee can only accept stdout, so swap stdout and stderr by 3>&1 1>&2 2>&3.
-        // 3>&1 will create new file descriptor 3 and redirect it to 1(stdout).
-        // Then 1>&2 will redirect file descriptor 1(stdout) to 2(stderr).
-        // Then 2>&3 will redirect file descriptor 2(stderr) to 3(stdout).
+        const std::string stdout_path(stdout_file);
+        const std::string stderr_path(stderr_file);
+        const int out_log_fd = open(stdout_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, CONTRACT_LOG_PERMS);
+        const int err_log_fd = open(stderr_path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, CONTRACT_LOG_PERMS);
 
-        return env_argv != NULL ? execle("/bin/sh", "sh", "-c", cmd.data(), (char *)NULL, env_argv) : execl("/bin/sh", "sh", "-c", cmd.data(), (char *)NULL);
+        const pid_t parent_pid = getpid();
+        const pid_t child_pid = fork();
+        if (child_pid == -1)
+        {
+            close(out_pipe[0]);
+            close(out_pipe[1]);
+            close(err_pipe[0]);
+            close(err_pipe[1]);
+            if (out_log_fd != -1)
+                close(out_log_fd);
+            if (err_log_fd != -1)
+                close(err_log_fd);
+            return -1;
+        }
+
+        if (child_pid == 0)
+        {
+            // Ensure the child dies immediately if HotPocket kills this wrapper process.
+            prctl(PR_SET_PDEATHSIG, SIGKILL);
+            if (getppid() != parent_pid)
+                _exit(1);
+
+            if (dup2(out_pipe[1], STDOUT_FILENO) == -1 || dup2(err_pipe[1], STDERR_FILENO) == -1)
+                _exit(1);
+
+            // All pipe/log FDs are O_CLOEXEC; execv/execve preserves all inherited HotPocket FDs untouched.
+            if (env_argv != NULL)
+                execve(bin_path, argv_vec.data(), const_cast<char *const *>(env_argv));
+            else
+                execv(bin_path, argv_vec.data());
+
+            std::cerr << errno << ": Redirected execv() failed for " << bin_path << "\n";
+            _exit(127);
+        }
+
+        // Wrapper process: tee stdout & stderr to console + log files while preserving the exact exit code.
+        close(out_pipe[1]);
+        close(err_pipe[1]);
+
+        struct pollfd pfds[2];
+        pfds[0].fd = out_pipe[0];
+        pfds[0].events = POLLIN;
+        pfds[1].fd = err_pipe[0];
+        pfds[1].events = POLLIN;
+
+        const int console_fds[2] = {STDOUT_FILENO, STDERR_FILENO};
+        const int log_fds[2] = {out_log_fd, err_log_fd};
+        int open_pipes = 2;
+        bool child_exited = false;
+        int status = 0;
+        char buf[4096];
+
+        while (open_pipes > 0)
+        {
+            const int ready = poll(pfds, 2, child_exited ? 50 : 200);
+            if (ready == -1)
+            {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (ready > 0)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    if (pfds[i].fd == -1 || pfds[i].revents == 0)
+                        continue;
+                    if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR))
+                    {
+                        const ssize_t n = read(pfds[i].fd, buf, sizeof(buf));
+                        if (n > 0)
+                        {
+                            write_all_fd(console_fds[i], buf, n);
+                            if (log_fds[i] != -1)
+                                write_all_fd(log_fds[i], buf, n);
+                        }
+                        else if (n == 0 || errno != EINTR)
+                        {
+                            close(pfds[i].fd);
+                            pfds[i].fd = -1;
+                            open_pipes--;
+                        }
+                    }
+                    else if (pfds[i].revents & POLLNVAL)
+                    {
+                        pfds[i].fd = -1;
+                        open_pipes--;
+                    }
+                }
+            }
+            else if (child_exited)
+            {
+                break;
+            }
+
+            if (!child_exited && waitpid(child_pid, &status, WNOHANG) == child_pid)
+                child_exited = true;
+        }
+
+        if (pfds[0].fd != -1)
+            close(pfds[0].fd);
+        if (pfds[1].fd != -1)
+            close(pfds[1].fd);
+        if (out_log_fd != -1)
+            close(out_log_fd);
+        if (err_log_fd != -1)
+            close(err_log_fd);
+
+        while (!child_exited)
+        {
+            const pid_t w = waitpid(child_pid, &status, 0);
+            if (w == child_pid)
+                child_exited = true;
+            else if (w == -1 && errno != EINTR)
+                _exit(1);
+        }
+
+        if (WIFEXITED(status))
+            _exit(WEXITSTATUS(status));
+        if (WIFSIGNALED(status))
+            _exit(128 + WTERMSIG(status));
+        _exit(1);
     }
 
     /**
