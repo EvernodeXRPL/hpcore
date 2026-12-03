@@ -19,6 +19,14 @@ namespace sc
     constexpr uint16_t MAX_NPL_MSG_QUEUE_SIZE = 1023;     // Maximum npl message queue size, The size passed is rounded to next number in binary sequence 1(1),11(3),111(7),1111(15),11111(31)....
     constexpr uint16_t MAX_CONTROL_MSG_QUEUE_SIZE = 1023; // Maximum out message queue size, The size passed is rounded to next number in binary sequence 1(1),11(3),111(7),1111(15),11111(31)....
 
+    // Contract execution mode.
+    enum EXECUTION_MODE
+    {
+        CONSENSUS = 0,
+        CONSENSUS_FALLBACK = 1,
+        READ_REQUEST = 2
+    };
+
     struct fd_pair
     {
         int hpfd = -1;
@@ -67,8 +75,8 @@ namespace sc
      */
     struct contract_execution_args
     {
-        // Whether the contract should execute in read only mode (to serve read requests).
-        bool readonly = false;
+        // Contract execution mode.
+        EXECUTION_MODE mode = EXECUTION_MODE::CONSENSUS;
 
         // hpfs session name used for this execution.
         std::string hpfs_session_name;
@@ -94,11 +102,32 @@ namespace sc
         // State hash after execution will be copied to this (not applicable to read only mode).
         util::h32 post_execution_state_hash = util::h32_empty;
 
+        // Hard epoch-ms deadline for fallback execution before next consensus round.
+        uint64_t end_before = 0;
+
+        // Consecutive rounds failed to reach consensus (used in CONSENSUS_FALLBACK mode).
+        uint32_t non_consensus_rounds = 0;
+
         contract_execution_args(util::buffer_store &user_input_store)
             : user_input_store(user_input_store),
               npl_messages(MAX_NPL_MSG_QUEUE_SIZE),
               control_messages(MAX_CONTROL_MSG_QUEUE_SIZE)
         {
+        }
+
+        // Convert execution mode to string.
+        std::string_view get_exec_mode_str() const
+        {
+            if (mode == EXECUTION_MODE::CONSENSUS_FALLBACK)
+            {
+                return "consensus_fallback";
+            }
+            else if (mode == EXECUTION_MODE::READ_REQUEST)
+            {
+                return "read_req";
+            }
+
+            return "consensus";
         }
     };
 

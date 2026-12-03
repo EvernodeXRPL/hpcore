@@ -1007,7 +1007,8 @@ struct ProposalMsg FLATBUFFERS_FINAL_CLASS : private flatbuffers::Table {
     VT_STATE_HASH = 26,
     VT_PATCH_HASH = 28,
     VT_LAST_PRIMARY_SHARD_ID = 30,
-    VT_LAST_RAW_SHARD_ID = 32
+    VT_LAST_RAW_SHARD_ID = 32,
+    VT_LCL_ID = 34
   };
   const flatbuffers::Vector<uint8_t> *pubkey() const {
     return GetPointer<const flatbuffers::Vector<uint8_t> *>(VT_PUBKEY);
@@ -1099,6 +1100,12 @@ struct ProposalMsg FLATBUFFERS_FINAL_CLASS : private flatbuffers::Table {
   msg::fbuf::p2pmsg::SequenceHash *mutable_last_raw_shard_id() {
     return GetPointer<msg::fbuf::p2pmsg::SequenceHash *>(VT_LAST_RAW_SHARD_ID);
   }
+  const msg::fbuf::p2pmsg::SequenceHash *lcl_id() const {
+    return GetPointer<const msg::fbuf::p2pmsg::SequenceHash *>(VT_LCL_ID);
+  }
+  msg::fbuf::p2pmsg::SequenceHash *mutable_lcl_id() {
+    return GetPointer<msg::fbuf::p2pmsg::SequenceHash *>(VT_LCL_ID);
+  }
   bool Verify(flatbuffers::Verifier &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyOffset(verifier, VT_PUBKEY) &&
@@ -1130,6 +1137,8 @@ struct ProposalMsg FLATBUFFERS_FINAL_CLASS : private flatbuffers::Table {
            verifier.VerifyTable(last_primary_shard_id()) &&
            VerifyOffset(verifier, VT_LAST_RAW_SHARD_ID) &&
            verifier.VerifyTable(last_raw_shard_id()) &&
+           VerifyOffset(verifier, VT_LCL_ID) &&
+           verifier.VerifyTable(lcl_id()) &&
            verifier.EndTable();
   }
 };
@@ -1183,6 +1192,9 @@ struct ProposalMsgBuilder {
   void add_last_raw_shard_id(flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_raw_shard_id) {
     fbb_.AddOffset(ProposalMsg::VT_LAST_RAW_SHARD_ID, last_raw_shard_id);
   }
+  void add_lcl_id(flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> lcl_id) {
+    fbb_.AddOffset(ProposalMsg::VT_LCL_ID, lcl_id);
+  }
   explicit ProposalMsgBuilder(flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1211,9 +1223,11 @@ inline flatbuffers::Offset<ProposalMsg> CreateProposalMsg(
     flatbuffers::Offset<flatbuffers::Vector<uint8_t>> state_hash = 0,
     flatbuffers::Offset<flatbuffers::Vector<uint8_t>> patch_hash = 0,
     flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_primary_shard_id = 0,
-    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_raw_shard_id = 0) {
+    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_raw_shard_id = 0,
+    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> lcl_id = 0) {
   ProposalMsgBuilder builder_(_fbb);
   builder_.add_time(time);
+  builder_.add_lcl_id(lcl_id);
   builder_.add_last_raw_shard_id(last_raw_shard_id);
   builder_.add_last_primary_shard_id(last_primary_shard_id);
   builder_.add_patch_hash(patch_hash);
@@ -1247,7 +1261,8 @@ inline flatbuffers::Offset<ProposalMsg> CreateProposalMsgDirect(
     const std::vector<uint8_t> *state_hash = nullptr,
     const std::vector<uint8_t> *patch_hash = nullptr,
     flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_primary_shard_id = 0,
-    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_raw_shard_id = 0) {
+    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> last_raw_shard_id = 0,
+    flatbuffers::Offset<msg::fbuf::p2pmsg::SequenceHash> lcl_id = 0) {
   auto pubkey__ = pubkey ? _fbb.CreateVector<uint8_t>(*pubkey) : 0;
   auto sig__ = sig ? _fbb.CreateVector<uint8_t>(*sig) : 0;
   auto node_nonce__ = node_nonce ? _fbb.CreateVector<uint8_t>(*node_nonce) : 0;
@@ -1274,7 +1289,8 @@ inline flatbuffers::Offset<ProposalMsg> CreateProposalMsgDirect(
       state_hash__,
       patch_hash__,
       last_primary_shard_id,
-      last_raw_shard_id);
+      last_raw_shard_id,
+      lcl_id);
 }
 
 struct NplMsg FLATBUFFERS_FINAL_CLASS : private flatbuffers::Table {

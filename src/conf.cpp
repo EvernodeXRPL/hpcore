@@ -7,6 +7,10 @@
 #include "ledger/ledger_mount.hpp"
 #include "sc/contract_mount.hpp"
 
+// Forward declarations to avoid circular dependencies with p2p/p2p.hpp and usr/usr.hpp
+namespace p2p { void update_idle_timeout(const uint32_t timeout_ms); }
+namespace usr { void update_idle_timeout(const uint32_t timeout_ms); }
+
 namespace conf
 {
 
@@ -846,13 +850,71 @@ namespace conf
         hp_config temp_cfg;
         if (read_config(temp_cfg) == -1 ||
             parse_contract_section_json(temp_cfg.contract, jdoc, true) == -1 ||
-            parse_contract_section_json(cfg.contract, jdoc, true) == -1 ||
-            write_config(temp_cfg) == -1)
+            parse_contract_section_json(cfg.contract, jdoc, true) == -1)
         {
             LOG_ERROR << "Error applying patch config.";
             return -1;
         }
 
+        // Apply log level change dynamically if present in patch config.
+        // Uses plog::get()->setMaxSeverity() to update the live logger without restart.
+        try {
+            if (jdoc.contains("log") && jdoc["log"].contains("log_level")) {
+                const std::string new_log_level = jdoc["log"]["log_level"].as<std::string>();
+                const std::unordered_set<std::string> valid_loglevels({"dbg", "inf", "wrn", "err"});
+                if (valid_loglevels.count(new_log_level) == 1) {
+                    cfg.log.log_level = new_log_level;
+                    cfg.log.log_level_type = get_loglevel_type(new_log_level);
+                    temp_cfg.log.log_level = new_log_level;
+                    temp_cfg.log.log_level_type = get_loglevel_type(new_log_level);
+                    plog::Severity new_plog_level;
+                    if (cfg.log.log_level_type == LOG_SEVERITY::DEBUG) new_plog_level = plog::Severity::debug;
+                    else if (cfg.log.log_level_type == LOG_SEVERITY::INFO) new_plog_level = plog::Severity::info;
+                    else if (cfg.log.log_level_type == LOG_SEVERITY::WARN) new_plog_level = plog::Severity::warning;
+                    else new_plog_level = plog::Severity::error;
+                    plog::get()->setMaxSeverity(new_plog_level);
+                    LOG_INFO << "Log level updated dynamically to: " << new_log_level;
+                }
+            }
+        } catch (const std::exception &e) {
+            LOG_ERROR << "Error applying log level from patch config: " << e.what();
+        }
+        // Apply mesh idle timeout change dynamically if present in patch config.
+        // Updates all active peer sessions and future connections without restart.
+        try {
+            if (jdoc.contains("mesh") && jdoc["mesh"].contains("idle_timeout")) {
+                const uint32_t new_idle_timeout = jdoc["mesh"]["idle_timeout"].as<uint32_t>();
+                if (new_idle_timeout != cfg.mesh.idle_timeout) {
+                    cfg.mesh.idle_timeout = new_idle_timeout;
+                    temp_cfg.mesh.idle_timeout = new_idle_timeout;
+                    p2p::update_idle_timeout(new_idle_timeout);
+                    LOG_INFO << "Mesh idle timeout updated dynamically to: " << new_idle_timeout << "ms";
+                }
+            }
+        } catch (const std::exception &e) {
+            LOG_ERROR << "Error applying mesh idle timeout from patch config: " << e.what();
+        }
+        // Apply user idle timeout change dynamically if present in patch config.
+        // Updates all active user sessions and future connections without restart.
+        try {
+            if (jdoc.contains("user") && jdoc["user"].contains("idle_timeout")) {
+                const uint32_t new_idle_timeout = jdoc["user"]["idle_timeout"].as<uint32_t>();
+                if (new_idle_timeout != cfg.user.idle_timeout) {
+                    cfg.user.idle_timeout = new_idle_timeout;
+                    temp_cfg.user.idle_timeout = new_idle_timeout;
+                    usr::update_idle_timeout(new_idle_timeout);
+                    LOG_INFO << "User idle timeout updated dynamically to: " << new_idle_timeout << "ms";
+                }
+            }
+        } catch (const std::exception &e) {
+            LOG_ERROR << "Error applying user idle timeout from patch config: " << e.what();
+        }
+
+        if (write_config(temp_cfg) == -1)
+        {
+            LOG_ERROR << "Error writing updated patch config to hp.cfg.";
+            return -1;
+        }
         LOG_INFO << "Contract config updated from patch file.";
         return 0;
     }
@@ -952,10 +1014,14 @@ namespace conf
         jdoc.insert_or_assign("max_input_ledger_offset", contract.max_input_ledger_offset);
 
         jsoncons::ojson consensus;
+        jsoncons::ojson fallback;
+        fallback.insert_or_assign("execute", contract.consensus.fallback.execute);
+
         consensus.insert_or_assign("mode", contract.consensus.mode == MODE::PUBLIC ? MODE_PUBLIC : MODE_PRIVATE);
         consensus.insert_or_assign("roundtime", contract.consensus.roundtime.load());
         consensus.insert_or_assign("stage_slice", contract.consensus.stage_slice.load());
         consensus.insert_or_assign("threshold", contract.consensus.threshold);
+        consensus.insert_or_assign("fallback", fallback);
         jdoc.insert_or_assign("consensus", consensus);
 
         jsoncons::ojson npl;
@@ -1094,6 +1160,16 @@ namespace conf
                 return -1;
             }
             contract.consensus.mode = jdoc["consensus"]["mode"].as<std::string>() == MODE_PUBLIC ? MODE::PUBLIC : MODE::PRIVATE;
+
+            jpath = "contract.consensus.fallback";
+            if (jdoc["consensus"].contains("fallback") && jdoc["consensus"]["fallback"].contains("execute"))
+            {
+                contract.consensus.fallback.execute = jdoc["consensus"]["fallback"]["execute"].as<bool>();
+            }
+            else if (!is_patch_config)
+            {
+                contract.consensus.fallback.execute = false;
+            }
 
             jpath = "contract.npl";
             if (jdoc["npl"]["mode"].as<std::string>() != MODE_PUBLIC && jdoc["npl"]["mode"].as<std::string>() != MODE_PRIVATE)
